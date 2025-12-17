@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Daily Journal Calendar</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#60a5fa;--muted:#94a3b8;--glass:rgba(255,255,255,0.03)}
+    *{box-sizing:border-box}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial; margin:0; min-height:100vh; background:linear-gradient(180deg,#071027 0%, #081226 60%); color:#e6eef8}
+    .app{max-width:1100px;margin:28px auto;padding:20px}
+    header{display:flex;align-items:center;gap:16px}
+    h1{font-size:20px;margin:0}
+    .controls{margin-left:auto;display:flex;gap:8px;align-items:center}
+    button{background:var(--glass);border:1px solid rgba(255,255,255,0.04);color:inherit;padding:8px 10px;border-radius:10px;cursor:pointer}
+    .main{display:grid;grid-template-columns: 320px 1fr;gap:18px;margin-top:18px}
+
+    /* calendar card */
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); padding:14px;border-radius:14px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    .month-head{display:flex;align-items:center;gap:8px}
+    .month-head .title{font-weight:600}
+    .weekdays{display:grid;grid-template-columns:repeat(7,1fr);margin-top:10px;color:var(--muted);font-size:12px}
+    .grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:8px}
+    .day{min-height:72px;padding:6px;border-radius:8px;background:transparent;position:relative;border:1px solid transparent}
+    .day:hover{background:rgba(255,255,255,0.01)}
+    .day .date-num{font-weight:600}
+    .other{opacity:0.35}
+    .today{box-shadow:inset 0 0 0 2px rgba(96,165,250,0.18);}
+    .has-entry::after{content:'';position:absolute;right:8px;bottom:8px;width:8px;height:8px;border-radius:99px;background:var(--accent)}
+
+    /* right column */
+    .editor{display:flex;flex-direction:column;height:600px}
+    .meta{display:flex;align-items:center;gap:12px}
+    .date-display{font-weight:700}
+    textarea{flex:1;margin-top:12px;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.02);color:inherit;resize:vertical;min-height:380px}
+    .status{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .status .dot{width:10px;height:10px;border-radius:99px;background:var(--muted)}
+    .status .dot.saved{background:limegreen}
+    .small{font-size:13px;color:var(--muted)}
+
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+
+    /* responsive */
+    @media(max-width:880px){.main{grid-template-columns:1fr;}.editor{height:auto}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>📔 Daily Journal Calendar</h1>
+      <div class="controls">
+        <button id="todayBtn">Today</button>
+        <button id="exportBtn">Export JSON</button>
+        <button id="importBtn">Import</button>
+        <input id="importFile" type="file" accept="application/json" style="display:none" />
+      </div>
+    </header>
+
+    <div class="main">
+      <div class="card" id="calendarCard">
+        <div class="month-head">
+          <button id="prevMonth">◀</button>
+          <div style="flex:1;display:flex;flex-direction:column">
+            <div class="title" id="monthTitle">Month</div>
+            <div class="small" id="monthSubtitle"></div>
+          </div>
+          <button id="nextMonth">▶</button>
+        </div>
+        <div class="weekdays">
+          <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+        </div>
+        <div class="grid" id="daysGrid"></div>
+      </div>
+
+      <div class="card editor">
+        <div class="meta">
+          <div class="date-display" id="selectedDateDisplay">Select a date</div>
+          <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <div class="small">Auto-save</div>
+            <div class="status" aria-hidden>
+              <div class="dot" id="saveDot"></div>
+              <div class="small" id="saveText">Not saved</div>
+            </div>
+          </div>
+        </div>
+        <textarea id="journalText" placeholder="Write your thoughts..." disabled></textarea>
+        <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+          <button id="clearBtn">Clear Entry</button>
+          <button id="deleteBtn">Delete Entry</button>
+          <button id="printBtn">Print</button>
+          <div style="margin-left:auto;color:var(--muted);font-size:13px">Local-only • Saved to browser</div>
+        </div>
+      </div>
+    </div>
+
+    <footer>Tip: Use Export to back up entries. Import will merge entries (existing dates are overwritten).</footer>
+  </div>
+
+  <script>
+    // --- Utility functions ---
+    const qs = s => document.querySelector(s);
+    const pad = n => n.toString().padStart(2,'0');
+    const formatKey = (y,m,d)=> `journal-${y}-${pad(m)}-${pad(d)}`; // localStorage key
+    const isoDate = (date)=> date.toISOString().slice(0,10);
+
+    // --- State ---
+    let viewYear, viewMonth; // month: 1-12
+    const today = new Date();
+    let selectedDate = null; // Date object
+    let saveTimer = null; // for debounce
+
+    // --- DOM ---
+    const daysGrid = qs('#daysGrid');
+    const monthTitle = qs('#monthTitle');
+    const monthSubtitle = qs('#monthSubtitle');
+    const selectedDateDisplay = qs('#selectedDateDisplay');
+    const journalText = qs('#journalText');
+    const saveDot = qs('#saveDot');
+    const saveText = qs('#saveText');
+
+    // --- Init ---
+    function init(){
+      viewYear = today.getFullYear();
+      viewMonth = today.getMonth()+1; // 1-based
+      bindEvents();
+      renderCalendar();
+      goToDate(today);
+    }
+
+    function bindEvents(){
+      qs('#prevMonth').addEventListener('click', ()=> changeMonth(-1));
+      qs('#nextMonth').addEventListener('click', ()=> changeMonth(1));
+      qs('#todayBtn').addEventListener('click', ()=>{ viewYear = today.getFullYear(); viewMonth = today.getMonth()+1; renderCalendar(); goToDate(today); });
+
+      journalText.addEventListener('input', onTextChanged);
+      qs('#clearBtn').addEventListener('click', ()=>{ journalText.value=''; onTextChanged(); });
+      qs('#deleteBtn').addEventListener('click', onDeleteEntry);
+      qs('#printBtn').addEventListener('click', onPrint);
+
+      qs('#exportBtn').addEventListener('click', onExport);
+      qs('#importBtn').addEventListener('click', ()=> qs('#importFile').click());
+      qs('#importFile').addEventListener('change', onImportFile);
+
+      window.addEventListener('beforeunload', ()=>{ // final save
+        if(selectedDate) saveEntryImmediate(selectedDate);
+      });
+    }
+
+    // --- Calendar rendering ---
+    function renderCalendar(){
+      monthTitle.textContent = new Date(viewYear, viewMonth-1).toLocaleString(undefined,{month:'long',year:'numeric'});
+      monthSubtitle.textContent = `${viewYear} • Click a date to open journal`;
+      daysGrid.innerHTML='';
+
+      const first = new Date(viewYear, viewMonth-1,1);
+      const startDay = first.getDay(); // 0..6
+      const daysInMonth = new Date(viewYear, viewMonth,0).getDate();
+      const prevDays = startDay; // number of blanks from previous month
+
+      // previous month's tail days
+      const prevMonthLastDate = new Date(viewYear, viewMonth-1,0).getDate();
+
+      // build array of 42 cells (6 weeks)
+      const cells = [];
+      for(let i=0;i<prevDays;i++){
+        const d = prevMonthLastDate - prevDays + i +1;
+        const dateObj = new Date(viewYear, viewMonth-2, d);
+        cells.push({date:dateObj, other:true});
+      }
+      for(let d=1; d<=daysInMonth; d++) cells.push({date:new Date(viewYear, viewMonth-1, d), other:false});
+      while(cells.length < 42){
+        const d = cells.length - (prevDays + daysInMonth) +1;
+        const dateObj = new Date(viewYear, viewMonth, d);
+        cells.push({date:dateObj, other:true});
+      }
+
+      // render
+      cells.forEach(cell => {
+        const el = document.createElement('button');
+        el.className = 'day';
+        if(cell.other) el.classList.add('other');
+        const dt = cell.date;
+        const num = dt.getDate();
+        const numEl = document.createElement('div'); numEl.className='date-num'; numEl.textContent = num;
+        el.appendChild(numEl);
+        // mark today
+        if(isoDate(dt) === isoDate(today)) el.classList.add('today');
+        // mark if has entry
+        const key = formatKey(dt.getFullYear(), dt.getMonth()+1, dt.getDate());
+        if(localStorage.getItem(key)) el.classList.add('has-entry');
+        el.addEventListener('click', ()=> goToDate(dt));
+        daysGrid.appendChild(el);
+      });
+    }
+
+    function changeMonth(delta){
+      viewMonth += delta;
+      while(viewMonth < 1){ viewMonth += 12; viewYear -=1; }
+      while(viewMonth > 12){ viewMonth -= 12; viewYear +=1; }
+      renderCalendar();
+    }
+
+    // --- Date selection + editor ---
+    function goToDate(date){
+      selectedDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      selectedDateDisplay.textContent = selectedDate.toLocaleString(undefined,{weekday:'short', month:'short', day:'numeric', year:'numeric'});
+      journalText.disabled = false;
+      loadEntry(selectedDate);
+      // if navigating months, ensure calendar view focuses
+      viewYear = selectedDate.getFullYear(); viewMonth = selectedDate.getMonth()+1; renderCalendar();
+    }
+
+    function loadEntry(date){
+      const key = formatKey(date.getFullYear(), date.getMonth()+1, date.getDate());
+      const txt = localStorage.getItem(key) || '';
+      journalText.value = txt;
+      markSaved(true);
+    }
+
+    // --- Saving ---
+    function onTextChanged(){
+      markSaved(false);
+      if(saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(()=>{ if(selectedDate) saveEntryImmediate(selectedDate); }, 1200); // autosave after 1.2s pause
+    }
+
+    function saveEntryImmediate(date){
+      const key = formatKey(date.getFullYear(), date.getMonth()+1, date.getDate());
+      const val = journalText.value;
+      if(val && val.trim().length>0){
+        localStorage.setItem(key, val);
+      } else {
+        // if empty, remove key
+        localStorage.removeItem(key);
+      }
+      markSaved(true);
+      renderCalendar();
+    }
+
+    function markSaved(isSaved){
+      if(isSaved){ saveDot.classList.add('saved'); saveText.textContent='Saved'; }
+      else { saveDot.classList.remove('saved'); saveText.textContent='Unsaved'; }
+    }
+
+    function onDeleteEntry(){
+      if(!selectedDate) return;
+      const key = formatKey(selectedDate.getFullYear(), selectedDate.getMonth()+1, selectedDate.getDate());
+      if(!localStorage.getItem(key)) return alert('No entry for this date.');
+      if(confirm('Delete entry for '+selectedDate.toDateString()+'?')){
+        localStorage.removeItem(key);
+        journalText.value='';
+        markSaved(true);
+        renderCalendar();
+      }
+    }
+
+    function onPrint(){
+      const html = `
+        <html><head><title>Journal - ${selectedDateDisplay.textContent}</title></head>
+        <body><h2>${selectedDateDisplay.textContent}</h2><pre>${escapeHtml(journalText.value)}</pre></body></html>`;
+      const w = window.open('', '_blank');
+      w.document.write(html); w.document.close();
+    }
+
+    function escapeHtml(s){ return s.replace(/[&<>]/g, c=> ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+    // --- Export / Import ---
+    function onExport(){
+      const data = {};
+      for(let i=0;i<localStorage.length;i++){
+        const k = localStorage.key(i);
+        if(k && k.startsWith('journal-')) data[k] = localStorage.getItem(k);
+      }
+      const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `journal-backup-${(new Date()).toISOString().slice(0,10)}.json`;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    }
+
+    function onImportFile(e){
+      const f = e.target.files[0];
+      if(!f) return;
+      const reader = new FileReader();
+      reader.onload = ()=>{
+        try{
+          const obj = JSON.parse(reader.result);
+          let count=0;
+          for(const k in obj){ if(k.startsWith('journal-')){ localStorage.setItem(k, obj[k]); count++; }}
+          alert(`Imported ${count} entries.`);
+          renderCalendar();
+        }catch(err){ alert('Invalid JSON file.'); }
+      };
+      reader.readAsText(f);
+      e.target.value='';
+    }
+
+    // --- Start ---
+    init();
+  </script>
+</body>
+</html>
